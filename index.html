@@ -1,0 +1,380 @@
+import { useState, useEffect, useRef } from "react";
+
+const STORAGE_KEY    = "ig-dashboard-users-v2";
+const CHECKED_KEY    = "ig-dashboard-checked-v2";
+const RESET_TIME_KEY = "ig-dashboard-reset-time-v2";
+const LAST_RESET_KEY = "ig-dashboard-last-reset-v2";
+
+const gradients = [
+  "linear-gradient(135deg, #f58529, #dd2a7b, #8134af, #515bd4)",
+  "linear-gradient(135deg, #f9ca24, #f0932b, #e84393)",
+  "linear-gradient(135deg, #6dd5ed, #2193b0)",
+  "linear-gradient(135deg, #a18cd1, #fbc2eb)",
+  "linear-gradient(135deg, #fd7043, #ff8a65)",
+  "linear-gradient(135deg, #26c6da, #00838f)",
+  "linear-gradient(135deg, #66bb6a, #43a047)",
+  "linear-gradient(135deg, #ec407a, #ab47bc)",
+];
+
+const getGradient = (str) => {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) hash = str.charCodeAt(i) + ((hash << 5) - hash);
+  return gradients[Math.abs(hash) % gradients.length];
+};
+
+const toDateStr = (d) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
+const formatVisited = (iso) => {
+  if (!iso) return null;
+  const d = new Date(iso);
+  const mo = d.getMonth() + 1;
+  const dy = d.getDate();
+  const h = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${mo}/${dy} ${h}:${mi}`;
+};
+
+export default function App() {
+  const [users, setUsers]                   = useState([]);
+  const [checked, setChecked]               = useState({});
+  const [form, setForm]                     = useState({ name: "", username: "" });
+  const [adding, setAdding]                 = useState(false);
+  const [filter, setFilter]                 = useState("all");
+  const [toast, setToast]                   = useState(null);
+  const [resetTime, setResetTime]           = useState("06:00");
+  const [showSettings, setShowSettings]     = useState(false);
+  const [resetTimeInput, setResetTimeInput] = useState("06:00");
+  const [lastReset, setLastReset]           = useState(null);
+  const [countdown, setCountdown]           = useState("");
+  const nameRef  = useRef();
+  const timerRef = useRef();
+  const cdRef    = useRef();
+
+  // ── Load from storage ────────────────────────────────────────────
+  useEffect(() => {
+    (async () => {
+      try { const u = await window.storage.get(STORAGE_KEY);    if (u) setUsers(JSON.parse(u.value)); } catch {}
+      try { const c = await window.storage.get(CHECKED_KEY);    if (c) setChecked(JSON.parse(c.value)); } catch {}
+      try { const t = await window.storage.get(RESET_TIME_KEY); if (t) { setResetTime(t.value); setResetTimeInput(t.value); } } catch {}
+      try { const r = await window.storage.get(LAST_RESET_KEY); if (r) setLastReset(r.value); } catch {}
+    })();
+  }, []);
+
+  // ── Auto daily reset check (every 30s) ──────────────────────────
+  useEffect(() => {
+    const check = async () => {
+      const now = new Date();
+      const todayStr = toDateStr(now);
+      const [rh, rm] = resetTime.split(":").map(Number);
+      const resetToday = new Date(now);
+      resetToday.setHours(rh, rm, 0, 0);
+      if (now >= resetToday && lastReset !== todayStr) {
+        const cleared = {};
+        setChecked(cleared);
+        setLastReset(todayStr);
+        try { await window.storage.set(CHECKED_KEY, JSON.stringify(cleared)); } catch {}
+        try { await window.storage.set(LAST_RESET_KEY, todayStr); } catch {}
+        showToast(`🔄 ${String(rh).padStart(2,"0")}:${String(rm).padStart(2,"0")} に自動リセットしました`);
+      }
+    };
+    check();
+    timerRef.current = setInterval(check, 30000);
+    return () => clearInterval(timerRef.current);
+  }, [resetTime, lastReset]);
+
+  // ── Live countdown (every 1s) ────────────────────────────────────
+  useEffect(() => {
+    const tick = () => {
+      const now = new Date();
+      const [rh, rm] = resetTime.split(":").map(Number);
+      const next = new Date(now);
+      next.setHours(rh, rm, 0, 0);
+      if (next <= now) next.setDate(next.getDate() + 1);
+      const diff = Math.floor((next - now) / 1000);
+      const h = Math.floor(diff / 3600);
+      const m = Math.floor((diff % 3600) / 60);
+      const s = diff % 60;
+      if (h > 0) setCountdown(`${h}時間${String(m).padStart(2,"0")}分後にリセット`);
+      else setCountdown(`${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")} 後にリセット`);
+    };
+    tick();
+    cdRef.current = setInterval(tick, 1000);
+    return () => clearInterval(cdRef.current);
+  }, [resetTime]);
+
+  // ── Helpers ──────────────────────────────────────────────────────
+  const saveUsers   = async (u) => { setUsers(u);   try { await window.storage.set(STORAGE_KEY,  JSON.stringify(u)); } catch {} };
+  const saveChecked = async (c) => { setChecked(c); try { await window.storage.set(CHECKED_KEY,  JSON.stringify(c)); } catch {} };
+
+  const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(null), 2800); };
+
+  const addUser = async () => {
+    if (!form.name.trim() || !form.username.trim()) return;
+    const newUser = { id: Date.now().toString(), name: form.name.trim(), username: form.username.trim().replace(/^@/, "") };
+    await saveUsers([...users, newUser]);
+    setForm({ name: "", username: "" }); setAdding(false);
+    showToast(`@${newUser.username} を追加しました`);
+  };
+
+  const removeUser = async (id) => {
+    await saveUsers(users.filter((u) => u.id !== id));
+    const c = { ...checked }; delete c[id]; await saveChecked(c);
+  };
+
+  const toggleChecked = async (id) => {
+    const cur = checked[id] || { checked: false, visitedAt: null };
+    await saveChecked({ ...checked, [id]: { ...cur, checked: !cur.checked } });
+  };
+
+  const openProfile = async (id, username) => {
+    window.open(`https://www.instagram.com/${username}/`, "_blank");
+    const cur = checked[id] || { checked: false, visitedAt: null };
+    await saveChecked({ ...checked, [id]: { ...cur, checked: true, visitedAt: new Date().toISOString() } });
+  };
+
+  const clearChecked = async () => { await saveChecked({}); showToast("チェックをリセットしました"); };
+
+  const saveResetTime = async () => {
+    setResetTime(resetTimeInput);
+    try { await window.storage.set(RESET_TIME_KEY, resetTimeInput); } catch {}
+    setShowSettings(false);
+    showToast(`⏰ リセット時刻を ${resetTimeInput} に設定しました`);
+  };
+
+  const isChecked  = (id) => !!(checked[id]?.checked);
+  const getVisited = (id) => checked[id]?.visitedAt || null;
+
+  const filtered     = users.filter((u) => filter === "unchecked" ? !isChecked(u.id) : filter === "checked" ? isChecked(u.id) : true);
+  const checkedCount = users.filter((u) => isChecked(u.id)).length;
+
+  return (
+    <div style={S.root}>
+      <div style={S.bgBlob1} /><div style={S.bgBlob2} />
+      <div style={S.container}>
+
+        {/* ── Header ────────────────────────────────────── */}
+        <div style={S.header}>
+          <div>
+            <div style={S.logo}>
+              <span style={S.logoIcon}>◎</span>
+              <span style={S.logoText}>Story Board</span>
+            </div>
+            <p style={S.subtitle}>Instagram 巡回ダッシュボード</p>
+          </div>
+          <div style={{ display:"flex", flexDirection:"column", alignItems:"flex-end", gap:8 }}>
+            <div style={S.stats}>
+              <div style={S.statItem}><span style={S.statNum}>{users.length}</span><span style={S.statLabel}>登録</span></div>
+              <div style={S.statDivider} />
+              <div style={S.statItem}><span style={{ ...S.statNum, color:"#4ade80" }}>{checkedCount}</span><span style={S.statLabel}>チェック済</span></div>
+              <div style={S.statDivider} />
+              <div style={S.statItem}><span style={{ ...S.statNum, color:"#fb923c" }}>{users.length - checkedCount}</span><span style={S.statLabel}>未チェック</span></div>
+            </div>
+            <button style={S.resetPill} onClick={() => setShowSettings(true)}>
+              <span style={S.resetDot} />
+              <span>{countdown}</span>
+              <span style={S.gearIcon}>⚙</span>
+            </button>
+          </div>
+        </div>
+
+        {/* ── Settings modal ────────────────────────────── */}
+        {showSettings && (
+          <div style={S.overlay} onClick={() => setShowSettings(false)}>
+            <div style={S.modal} onClick={(e) => e.stopPropagation()}>
+              <p style={S.modalTitle}>⏰ 自動リセット時刻の設定</p>
+              <p style={S.modalDesc}>毎日この時刻になると全チェックが自動リセットされます</p>
+              <input type="time" style={S.timeInput} value={resetTimeInput}
+                onChange={(e) => setResetTimeInput(e.target.value)} />
+              <div style={{ display:"flex", gap:8, marginTop:18, justifyContent:"flex-end" }}>
+                <button style={S.cancelBtn} onClick={() => setShowSettings(false)}>キャンセル</button>
+                <button style={S.confirmBtn} onClick={saveResetTime}>保存する</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── Progress bar ──────────────────────────────── */}
+        {users.length > 0 && (
+          <div style={S.progressWrap}>
+            <div style={S.progressBar}><div style={{ ...S.progressFill, width:`${(checkedCount/users.length)*100}%` }} /></div>
+            <span style={S.progressLabel}>{Math.round((checkedCount/users.length)*100)}% 完了</span>
+          </div>
+        )}
+
+        {/* ── Toolbar ───────────────────────────────────── */}
+        <div style={S.toolbar}>
+          <div style={S.filters}>
+            {["all","unchecked","checked"].map((f) => (
+              <button key={f} style={{ ...S.filterBtn, ...(filter===f ? S.filterActive : {}) }} onClick={() => setFilter(f)}>
+                {f==="all" ? "すべて" : f==="unchecked" ? "未チェック" : "チェック済"}
+              </button>
+            ))}
+          </div>
+          <div style={{ display:"flex", gap:8 }}>
+            {checkedCount > 0 && <button style={S.clearBtn} onClick={clearChecked}>リセット</button>}
+            <button style={S.addBtn} onClick={() => { setAdding(true); setTimeout(() => nameRef.current?.focus(), 50); }}>+ 追加</button>
+          </div>
+        </div>
+
+        {/* ── Add form ──────────────────────────────────── */}
+        {adding && (
+          <div style={S.formCard}>
+            <p style={S.formTitle}>新しいアカウントを追加</p>
+            <div style={S.formRow}>
+              <input ref={nameRef} style={S.input} placeholder="表示名（例: 田中花子）"
+                value={form.name} onChange={(e) => setForm({ ...form, name:e.target.value })}
+                onKeyDown={(e) => e.key==="Enter" && addUser()} />
+              <input style={S.input} placeholder="ユーザーID（例: hanako_123）"
+                value={form.username} onChange={(e) => setForm({ ...form, username:e.target.value })}
+                onKeyDown={(e) => e.key==="Enter" && addUser()} />
+            </div>
+            <div style={S.formActions}>
+              <button style={S.cancelBtn} onClick={() => { setAdding(false); setForm({ name:"", username:"" }); }}>キャンセル</button>
+              <button style={{ ...S.confirmBtn, opacity: form.name && form.username ? 1 : 0.4 }} onClick={addUser}>追加する</button>
+            </div>
+          </div>
+        )}
+
+        {/* ── User list ─────────────────────────────────── */}
+        <div style={S.list}>
+          {filtered.length === 0 ? (
+            <div style={S.empty}>
+              {users.length === 0
+                ? (<><span style={S.emptyIcon}>📋</span><p style={S.emptyText}>まだアカウントが登録されていません</p><p style={S.emptySubtext}>「+ 追加」ボタンで始めましょう</p></>)
+                : (<><span style={S.emptyIcon}>✨</span><p style={S.emptyText}>該当なし</p></>)}
+            </div>
+          ) : filtered.map((user) => {
+            const ck  = isChecked(user.id);
+            const vis = getVisited(user.id);
+            const grad = getGradient(user.username);
+            return (
+              <div key={user.id}
+                style={{ ...S.card, ...(ck ? S.cardChecked : {}) }}
+                onClick={() => toggleChecked(user.id)}>
+
+                {/* Avatar */}
+                <div style={{ ...S.avatarRing, background: ck ? "rgba(255,255,255,0.07)" : grad }}>
+                  <div style={S.avatar}><span style={S.avatarText}>{user.name.charAt(0).toUpperCase()}</span></div>
+                </div>
+
+                {/* Info */}
+                <div style={S.info}>
+                  <div style={{ ...S.name, ...(ck ? S.nameChecked : {}) }}>{user.name}</div>
+                  <div style={S.handle}>@{user.username}</div>
+                  {vis ? (
+                    <div style={S.visited}>
+                      <span style={S.visitedDot}>●</span> 確認: {formatVisited(vis)}
+                    </div>
+                  ) : (
+                    <div style={S.notVisited}>未訪問</div>
+                  )}
+                </div>
+
+                {/* Check badge */}
+                {ck && <div style={S.checkBadge}>✓</div>}
+
+                {/* Buttons */}
+                <div style={S.actions} onClick={(e) => e.stopPropagation()}>
+                  <button
+                    style={{ ...S.profileBtn, ...(ck ? S.profileBtnDone : {}) }}
+                    onClick={() => openProfile(user.id, user.username)}>
+                    <span style={{ fontSize:13 }}>↗</span>
+                    <span>プロフィールを開く</span>
+                  </button>
+                  <button style={S.deleteBtn} onClick={() => removeUser(user.id)} title="削除">✕</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Toast */}
+      {toast && <div style={S.toast}>{toast}</div>}
+    </div>
+  );
+}
+
+const S = {
+  root: { minHeight:"100vh", background:"#0a0a0f", fontFamily:"'Noto Sans JP','Hiragino Kaku Gothic ProN',sans-serif", color:"#f0f0f5", position:"relative", overflow:"hidden" },
+  bgBlob1: { position:"fixed", top:-200, right:-200, width:600, height:600, borderRadius:"50%", background:"radial-gradient(circle, rgba(221,42,123,0.15) 0%, transparent 70%)", pointerEvents:"none" },
+  bgBlob2: { position:"fixed", bottom:-200, left:-200, width:600, height:600, borderRadius:"50%", background:"radial-gradient(circle, rgba(81,91,212,0.15) 0%, transparent 70%)", pointerEvents:"none" },
+  container: { maxWidth:720, margin:"0 auto", padding:"40px 20px", position:"relative", zIndex:1 },
+
+  header: { display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:28, flexWrap:"wrap", gap:16 },
+  logo: { display:"flex", alignItems:"center", gap:10, marginBottom:4 },
+  logoIcon: { fontSize:28, background:"linear-gradient(135deg,#f58529,#dd2a7b,#515bd4)", WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent", lineHeight:1 },
+  logoText: { fontSize:26, fontWeight:800, letterSpacing:"-0.5px", background:"linear-gradient(135deg,#fff 0%,#aaa 100%)", WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent" },
+  subtitle: { fontSize:12, color:"#666", margin:0 },
+
+  stats: { display:"flex", alignItems:"center", gap:12, background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.08)", borderRadius:14, padding:"12px 20px" },
+  statItem: { display:"flex", flexDirection:"column", alignItems:"center", gap:2 },
+  statNum: { fontSize:22, fontWeight:800, lineHeight:1, color:"#fff" },
+  statLabel: { fontSize:10, color:"#555" },
+  statDivider: { width:1, height:30, background:"rgba(255,255,255,0.08)" },
+
+  resetPill: { display:"flex", alignItems:"center", gap:6, cursor:"pointer", background:"rgba(255,255,255,0.03)", border:"1px solid rgba(255,255,255,0.07)", borderRadius:20, padding:"5px 12px", color:"#555", fontSize:11 },
+  resetDot: { width:6, height:6, borderRadius:"50%", background:"#515bd4", flexShrink:0 },
+  gearIcon: { fontSize:12, color:"#444", marginLeft:2 },
+
+  overlay: { position:"fixed", inset:0, background:"rgba(0,0,0,0.75)", zIndex:200, display:"flex", alignItems:"center", justifyContent:"center" },
+  modal: { background:"#13131e", border:"1px solid rgba(255,255,255,0.1)", borderRadius:18, padding:"28px 28px 24px", width:320, maxWidth:"90vw" },
+  modalTitle: { margin:"0 0 6px", fontSize:16, fontWeight:700, color:"#ddd" },
+  modalDesc: { margin:"0 0 18px", fontSize:12, color:"#666", lineHeight:1.6 },
+  timeInput: { width:"100%", padding:"12px 14px", borderRadius:10, border:"1px solid rgba(255,255,255,0.12)", background:"rgba(255,255,255,0.06)", color:"#fff", fontSize:22, fontWeight:700, outline:"none", boxSizing:"border-box", textAlign:"center" },
+
+  progressWrap: { display:"flex", alignItems:"center", gap:12, marginBottom:24 },
+  progressBar: { flex:1, height:4, background:"rgba(255,255,255,0.06)", borderRadius:2, overflow:"hidden" },
+  progressFill: { height:"100%", background:"linear-gradient(90deg,#f58529,#dd2a7b,#515bd4)", borderRadius:2, transition:"width 0.5s ease" },
+  progressLabel: { fontSize:11, color:"#555", minWidth:50, textAlign:"right" },
+
+  toolbar: { display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16, gap:12, flexWrap:"wrap" },
+  filters: { display:"flex", gap:6 },
+  filterBtn: { padding:"6px 14px", borderRadius:20, border:"1px solid rgba(255,255,255,0.08)", background:"transparent", color:"#666", fontSize:12, cursor:"pointer" },
+  filterActive: { background:"rgba(255,255,255,0.08)", color:"#fff", borderColor:"rgba(255,255,255,0.15)" },
+  addBtn: { padding:"8px 18px", borderRadius:20, border:"none", background:"linear-gradient(135deg,#f58529,#dd2a7b)", color:"#fff", fontSize:13, fontWeight:700, cursor:"pointer" },
+  clearBtn: { padding:"8px 14px", borderRadius:20, border:"1px solid rgba(255,255,255,0.1)", background:"transparent", color:"#888", fontSize:12, cursor:"pointer" },
+
+  formCard: { background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.1)", borderRadius:16, padding:20, marginBottom:16 },
+  formTitle: { margin:"0 0 14px", fontSize:14, fontWeight:600, color:"#ccc" },
+  formRow: { display:"flex", gap:10, marginBottom:14, flexWrap:"wrap" },
+  input: { flex:1, minWidth:180, padding:"10px 14px", borderRadius:10, border:"1px solid rgba(255,255,255,0.1)", background:"rgba(255,255,255,0.05)", color:"#fff", fontSize:14, outline:"none" },
+  formActions: { display:"flex", gap:8, justifyContent:"flex-end" },
+  cancelBtn: { padding:"9px 18px", borderRadius:10, border:"1px solid rgba(255,255,255,0.08)", background:"transparent", color:"#777", fontSize:13, cursor:"pointer" },
+  confirmBtn: { padding:"9px 22px", borderRadius:10, border:"none", background:"linear-gradient(135deg,#f58529,#dd2a7b)", color:"#fff", fontSize:13, fontWeight:700, cursor:"pointer" },
+
+  list: { display:"flex", flexDirection:"column", gap:8 },
+  card: { display:"flex", alignItems:"center", gap:14, padding:"14px 16px", borderRadius:14, background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.07)", cursor:"pointer", transition:"all 0.25s ease", userSelect:"none" },
+  cardChecked: { background:"rgba(255,255,255,0.02)", borderColor:"rgba(255,255,255,0.04)", opacity:0.5 },
+
+  avatarRing: { width:50, height:50, borderRadius:"50%", padding:2.5, flexShrink:0, transition:"all 0.3s" },
+  avatar: { width:"100%", height:"100%", borderRadius:"50%", background:"#1a1a24", display:"flex", alignItems:"center", justifyContent:"center" },
+  avatarText: { fontSize:18, fontWeight:700, color:"#ddd" },
+
+  info: { flex:1, minWidth:0 },
+  name: { fontSize:15, fontWeight:600, color:"#eee", marginBottom:2, transition:"color 0.2s" },
+  nameChecked: { color:"#666" },
+  handle: { fontSize:12, color:"#555", marginBottom:3 },
+  visited: { display:"flex", alignItems:"center", gap:5, fontSize:11, color:"#4ade80", opacity:0.85 },
+  visitedDot: { fontSize:6, lineHeight:1 },
+  notVisited: { fontSize:11, color:"#333", fontStyle:"italic" },
+
+  checkBadge: { width:22, height:22, borderRadius:"50%", background:"rgba(74,222,128,0.15)", border:"1px solid rgba(74,222,128,0.3)", display:"flex", alignItems:"center", justifyContent:"center", fontSize:11, color:"#4ade80", fontWeight:700, flexShrink:0 },
+
+  actions: { display:"flex", alignItems:"center", gap:8, flexShrink:0 },
+  profileBtn: { display:"flex", alignItems:"center", gap:6, padding:"8px 14px", borderRadius:10, border:"none", background:"linear-gradient(135deg,#f58529,#dd2a7b,#515bd4)", color:"#fff", fontSize:12, fontWeight:700, cursor:"pointer" },
+  profileBtnDone: { background:"rgba(255,255,255,0.07)", color:"#666" },
+  deleteBtn: { width:30, height:30, borderRadius:"50%", border:"1px solid rgba(255,255,255,0.06)", background:"transparent", color:"#444", fontSize:11, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center" },
+
+  empty: { textAlign:"center", padding:"60px 20px", color:"#444" },
+  emptyIcon: { fontSize:40, display:"block", marginBottom:12 },
+  emptyText: { fontSize:15, color:"#555", margin:"0 0 6px" },
+  emptySubtext: { fontSize:12, color:"#3a3a4a", margin:0 },
+
+  toast: { position:"fixed", bottom:30, left:"50%", transform:"translateX(-50%)", background:"rgba(30,30,40,0.95)", border:"1px solid rgba(255,255,255,0.12)", color:"#ddd", padding:"10px 22px", borderRadius:20, fontSize:13, fontWeight:500, zIndex:100, backdropFilter:"blur(10px)", boxShadow:"0 8px 32px rgba(0,0,0,0.4)", whiteSpace:"nowrap" },
+};
